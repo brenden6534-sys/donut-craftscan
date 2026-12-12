@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "craftscan",
+  "version": "${version}",
+  "name": "Donut Craft Scanner",
+  "description": "Read-only scanner for DonutSMP /orders and /ah screens. Finds craft chains with high margins. Never clicks, never sends commands.",
+  "authors": ["Claude"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": { "client": ["dev.craftscan.CraftScanClient"] },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "fabric-api": "*",
+    "java": ">=21"
+  }
+}
