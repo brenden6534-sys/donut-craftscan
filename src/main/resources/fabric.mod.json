@@ -3,7 +3,7 @@
   "id": "craftscan",
   "version": "${version}",
   "name": "Donut Craft Scanner",
-  "description": "Read-only scanner for DonutSMP /orders and /ah screens. Finds craft chains with high margins. Never clicks, never sends commands.",
+  "description": "Read-only scanner for DonutSMP /orders and /ah screens. Finds craft chains with high margins. Reads tooltips only, except the optional auto-page mode which clicks the Next Page button.",
   "authors": ["Claude"],
   "license": "MIT",
   "environment": "client",

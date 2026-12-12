@@ -146,6 +146,7 @@ public class MarketData {
         public int orderCount;
         public double itemsPerHour = -1;  // -1 = not measured yet
         public double avgFill;
+        public double bestFill;           // highest delivered/requested among orders that got deliveries
         public boolean anyDelivered;
         public double ahUnitPrice = -1;
         public Speed speed = Speed.UNKNOWN;
@@ -162,7 +163,10 @@ public class MarketData {
             ItemStats st = out.computeIfAbsent(o.item, k -> new ItemStats());
             st.orderCount++;
             st.totalRoom += o.remaining();
-            if (o.lastDelivered > 0) st.anyDelivered = true;
+            if (o.lastDelivered > 0) {
+                st.anyDelivered = true;
+                st.bestFill = Math.max(st.bestFill, o.fillRatio());
+            }
             double[] f = fillAcc.computeIfAbsent(o.item, k -> new double[2]);
             f[0] += o.fillRatio();
             f[1] += 1;
@@ -195,8 +199,8 @@ public class MarketData {
             if (st.itemsPerHour >= 0) {
                 st.speed = st.itemsPerHour >= cfg.minItemsPerHour ? Speed.FAST : Speed.SLOW;
                 // A measured slow rate on a nearly full order book still means people deliver it.
-                if (st.speed == Speed.SLOW && st.itemsPerHour > 0 && st.avgFill >= cfg.likelyFillRatio) st.speed = Speed.LIKELY;
-            } else if (st.orderCount > 0 && st.anyDelivered && st.avgFill >= cfg.likelyFillRatio) {
+                if (st.speed == Speed.SLOW && st.itemsPerHour > 0 && st.bestFill >= cfg.likelyFillRatio) st.speed = Speed.LIKELY;
+            } else if (st.anyDelivered && st.bestFill >= cfg.likelyFillRatio) {
                 st.speed = Speed.LIKELY;
             } else {
                 st.speed = Speed.UNKNOWN;

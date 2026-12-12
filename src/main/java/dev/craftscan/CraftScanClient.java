@@ -23,6 +23,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemLore;
@@ -39,8 +40,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Read-only DonutSMP market scanner. It only reads item tooltips in screens you open yourself.
- * It never clicks slots, never sends chat or commands to the server, and never moves items.
+ * DonutSMP market scanner. It reads item tooltips in screens you open yourself and never sends chat or
+ * commands. The only click it ever makes is the Next Page button, and only with /craftscan autopage on.
  */
 public class CraftScanClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("craftscan");
@@ -63,6 +64,16 @@ public class CraftScanClient implements ClientModInitializer {
     private static final List<String> lastSnapshot = new ArrayList<>();
 
     private static Pattern orderPrice, orderDelivered, auctionPrice;
+
+    // Auto-paging state (only used when cfg.autoPage is on).
+    private static long lastOrdersSeen;
+    private static boolean pagingActive;
+    private static int pagesTurned;
+    private static long lastClick;
+    private static long nextDelay;
+    private static String clickSignature;
+    private static String pagingStatus = "";
+    private static final java.util.Random RNG = new java.util.Random();
 
     public static Path dataDir() {
         return FabricLoader.getInstance().getConfigDir().resolve("craftscan");
@@ -98,6 +109,18 @@ public class CraftScanClient implements ClientModInitializer {
                                         .executes(c -> item(c, StringArgumentType.getString(c, "name")))))
                         .then(ClientCommandManager.literal("status").executes(CraftScanClient::status))
                         .then(ClientCommandManager.literal("dump").executes(CraftScanClient::dump))
+                        .then(ClientCommandManager.literal("autopage").executes(c -> {
+                            cfg.autoPage = !cfg.autoPage;
+                            cfg.save();
+                            if (cfg.autoPage) {
+                                say(c, "Auto-paging ON. Open /orders and it clicks Next Page every ~"
+                                        + (cfg.autoPageDelayMs / 1000.0) + "s until the last page or until you close the menu.", ChatFormatting.YELLOW);
+                                say(c, "Warning: DonutSMP bans market macros. This can get you banned.", ChatFormatting.RED);
+                            } else {
+                                say(c, "Auto-paging OFF", ChatFormatting.YELLOW);
+                            }
+                            return 1;
+                        }))
                         .then(ClientCommandManager.literal("overlay").executes(c -> {
                             cfg.overlay = !cfg.overlay;
                             cfg.save();
@@ -205,9 +228,14 @@ public class CraftScanClient implements ClientModInitializer {
         lastSnapshot.clear();
         lastSnapshot.addAll(snapshot);
         lastKind = kind;
-        if (kind == Kind.OTHER) return;
+        if (kind == Kind.OTHER) {
+            pagingActive = false;
+            return;
+        }
 
         String signature = sig.toString();
+        if (kind == Kind.ORDERS) autoPage(mc, acs, signature, now);
+        else pagingActive = false;
         // Re-record unchanged pages once a minute so delivery rates keep their timestamps fresh.
         if (signature.equals(lastSignature) && now - lastRecord < 60_000) return;
         lastSignature = signature;
@@ -230,6 +258,7 @@ public class CraftScanClient implements ClientModInitializer {
     }
 
     private static boolean parseOrder(String id, String name, List<String> lines, long now) {
+        if (cfg.ignoreItems.contains(id)) return false;
         double price = -1, delivered = -1, requested = -1;
         for (String raw : lines) {
             String l = TextParse.normalize(raw);
@@ -252,6 +281,7 @@ public class CraftScanClient implements ClientModInitializer {
     }
 
     private static boolean parseListing(String id, String name, List<String> lines, int count, long now) {
+        if (cfg.ignoreItems.contains(id)) return false;
         double price = -1;
         for (String raw : lines) {
             Matcher m = auctionPrice.matcher(TextParse.normalize(raw));
@@ -264,6 +294,71 @@ public class CraftScanClient implements ClientModInitializer {
         market.name(id, cleanName(name));
         market.recordListing(id, price / count, count, now);
         return true;
+    }
+
+    // ---------------------------------------------------------------- auto-paging
+
+    /**
+     * Clicks the Next Page arrow, and nothing else, once the current page has loaded and the delay has passed.
+     * Starts each time an order list is opened with autoPage on; stops on the last page, when the page stops
+     * changing, after autoPageMaxPages, or when the menu is closed.
+     */
+    private static void autoPage(Minecraft mc, AbstractContainerScreen<?> acs, String signature, long now) {
+        if (!cfg.autoPage || mc.gameMode == null || mc.player == null) {
+            pagingActive = false;
+            return;
+        }
+        boolean newSession = now - lastOrdersSeen > 3000; // menu was closed for a while
+        lastOrdersSeen = now;
+        if (newSession) {
+            pagingActive = true;
+            pagesTurned = 0;
+            clickSignature = null;
+            lastClick = now;
+            nextDelay = cfg.autoPageDelayMs + RNG.nextInt(500);
+            pagingStatus = "Auto-paging...";
+        }
+        if (!pagingActive) return;
+        if (clickSignature != null) {
+            if (signature.equals(clickSignature)) {
+                if (now - lastClick > 8000) stopPaging(mc, "page stopped changing, probably the last one");
+                return;
+            }
+            clickSignature = null; // new page loaded
+            lastClick = now;      // start the delay from when it loaded
+        }
+        if (now - lastClick < nextDelay) return;
+        if (pagesTurned >= cfg.autoPageMaxPages) {
+            stopPaging(mc, "reached " + cfg.autoPageMaxPages + " pages");
+            return;
+        }
+        Slot next = null;
+        for (Slot slot : acs.getMenu().slots) {
+            if (slot.container instanceof Inventory) continue;
+            ItemStack st = slot.getItem();
+            if (st.isEmpty()) continue;
+            if (TextParse.normalize(st.getHoverName().getString()).contains(cfg.nextPageName)) {
+                next = slot;
+                break;
+            }
+        }
+        if (next == null) {
+            stopPaging(mc, "no Next Page button, last page reached");
+            return;
+        }
+        mc.gameMode.handleInventoryMouseClick(acs.getMenu().containerId, next.index, 0, ClickType.PICKUP, mc.player);
+        pagesTurned++;
+        lastClick = now;
+        clickSignature = signature;
+        nextDelay = cfg.autoPageDelayMs + RNG.nextInt(500);
+        pagingStatus = "Auto-paging: page " + (pagesTurned + 1) + " (close the menu to stop)";
+    }
+
+    private static void stopPaging(Minecraft mc, String why) {
+        pagingActive = false;
+        pagingStatus = "Auto-paging done: " + pagesTurned + " pages, " + why;
+        mc.gui.getChat().addMessage(Component.literal("[Craft Scanner] " + pagingStatus + ". Type /craftscan for results.")
+                .withStyle(ChatFormatting.YELLOW));
     }
 
     private static String cleanName(String name) {
@@ -310,6 +405,7 @@ public class CraftScanClient implements ClientModInitializer {
         List<String> lines = new ArrayList<>();
         lines.add("Craft Scanner  " + market.orderCount() + " orders, " + market.listingCount() + " AH seen");
         if (lastParsed == 0) lines.add("This page: nothing parsed (/craftscan dump)");
+        if (cfg.autoPage && lastKind == Kind.ORDERS && !pagingStatus.isEmpty()) lines.add(pagingStatus);
         List<Analyzer.Opportunity> r = results();
         if (r.isEmpty()) lines.add("No chains over " + fmtPct(cfg.minMargin) + " yet. Page through more orders.");
         int n = Math.min(cfg.topCount, r.size());
@@ -370,7 +466,7 @@ public class CraftScanClient implements ClientModInitializer {
         MarketData.ItemStats st = market.buildStats().get(item);
         if (st == null) return "";
         if (st.itemsPerHour >= 0) return " " + TextParse.count(st.itemsPerHour) + "/h";
-        return " " + Math.round(st.avgFill * 100) + "% filled";
+        return " " + Math.round(st.bestFill * 100) + "% filled";
     }
 
     private static int item(CommandContext<FabricClientCommandSource> c, String query) {
@@ -387,7 +483,7 @@ public class CraftScanClient implements ClientModInitializer {
                     + ", room at top " + TextParse.count(st.roomAtTop) + ", total room " + TextParse.count(st.totalRoom)
                     + ", " + st.orderCount + " orders", ChatFormatting.GRAY);
             say(c, "  speed " + st.speed + (st.itemsPerHour >= 0 ? ", " + TextParse.count(st.itemsPerHour) + " delivered/h" : ", rate not measured yet")
-                    + ", avg fill " + Math.round(st.avgFill * 100) + "%"
+                    + ", best fill " + Math.round(st.bestFill * 100) + "%"
                     + (st.ahUnitPrice > 0 ? ", AH low " + TextParse.money(st.ahUnitPrice) + " ea" : ""), ChatFormatting.GRAY);
             var rs = recipes.byOutput.get(id);
             say(c, "  " + (rs == null ? 0 : rs.size()) + " recipes make it", ChatFormatting.GRAY);
