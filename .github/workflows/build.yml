@@ -1,8 +1,11 @@
 name: build
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -17,3 +20,9 @@ jobs:
         with:
           name: donut-craftscan
           path: build/libs/*.jar
+      - name: Publish jar to the dist branch
+        run: |
+          mkdir /tmp/dist && cp build/libs/donut-craftscan-*.jar /tmp/dist/ && rm -f /tmp/dist/*-sources.jar
+          cd /tmp/dist && git init -q -b dist && git add . \
+            && git -c user.name=ci -c user.email=ci@localhost commit -q -m "Build ${GITHUB_SHA}" \
+            && git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}" dist
